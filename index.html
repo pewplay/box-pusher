@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Box Pusher</title>
+  <link rel="stylesheet" href="style.css">
+  <style>:root { --bg: #2a2620; --accent: #f2b544; }</style>
+</head>
+<body>
+  <main id="game-container">
+    <canvas id="game" aria-label="Box Pusher game area"></canvas>
+
+    <div class="topbar">
+      <button id="pause-btn" class="icon-btn" type="button" aria-label="Pause"></button>
+      <button id="mute-btn" class="icon-btn" type="button" aria-label="Mute"></button>
+    </div>
+
+    <!-- Menu / pausa / fine partita -->
+    <div id="overlay" class="overlay">
+      <div class="overlay-content">
+        <h1 id="overlay-title"></h1>
+        <p id="overlay-text"></p>
+        <div id="overlay-choices"></div>
+        <div id="overlay-buttons"></div>
+      </div>
+    </div>
+  </main>
+
+  <!-- Percorsi SEMPRE relativi: il gioco viene pubblicato in /<nome-repo>/play/ -->
+  <script>window.PP_INFO = {"howToPlay": "Move with the arrow keys or by swiping, or tap a floor tile to walk there. Walk into a crate to push it one square, if the square beyond is free. Put every crate on a marked spot to clear the level. Undo and restart are always available.", "controls": [{"input": "Arrow keys / WASD", "action": "Walk and push"}, {"input": "Swipe / Tap", "action": "Walk, push or go to a tile"}, {"input": "Z / R", "action": "Undo / restart the level"}, {"input": "Esc / P", "action": "Pause"}], "tips": ["Never push a crate into a corner that is not a target: it can never come out.", "A crate against a wall can only slide along that wall.", "Plan where each crate goes before you start pushing.", "Undo is free: use it whenever a crate gets stuck."]};</script>
+  <script src="kit.js"></script>
+  <script src="art.js"></script>
+  <script src="levels.js"></script>
+  <script src="game.js"></script>
+</body>
+</html>

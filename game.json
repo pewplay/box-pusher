@@ -1,0 +1,64 @@
+{
+  "$schema": "https://raw.githubusercontent.com/pewplay/pewplay/main/schema/game.schema.json",
+  "title": "Box Pusher",
+  "description": "Push wooden crates onto their marked spots in a maze-like warehouse. Eighty solvable puzzle levels, free to play in your browser.",
+  "about": "Box Pusher is a classic warehouse puzzle. You play a worker in a yellow hard hat in a small storeroom full of wooden crates, and every crate has to end up on one of the marked spots on the floor. It sounds simple, but there is one important rule: you can push a crate, but you can never pull it.\n\nThat single rule makes every move count. Push a crate into a corner and it is stuck there forever. Push two crates side by side against a wall and neither can move again. The puzzle is to find the order of pushes that brings every crate home without trapping any of them, often by moving crates out of the way first and bringing them back later.\n\nThe eighty levels start with small rooms and two crates and grow into tight storerooms with four crates. Every level was built backwards from a solved position and checked by a computer solver, so each can be finished, and its par is the minimum number of pushes needed.",
+  "howToPlay": "Move with the arrow keys or by swiping, or tap a floor tile to walk there. Walk into a crate to push it one square, if the square beyond is free. Put every crate on a marked spot to clear the level. Undo and restart are always available.",
+  "controls": [
+    {
+      "input": "Arrow keys / WASD",
+      "action": "Walk and push"
+    },
+    {
+      "input": "Swipe / Tap",
+      "action": "Walk, push or go to a tile"
+    },
+    {
+      "input": "Z / R",
+      "action": "Undo / restart the level"
+    },
+    {
+      "input": "Esc / P",
+      "action": "Pause"
+    }
+  ],
+  "tips": [
+    "Never push a crate into a corner that is not a target: it can never come out.",
+    "A crate against a wall can only slide along that wall.",
+    "Plan where each crate goes before you start pushing.",
+    "Undo is free: use it whenever a crate gets stuck."
+  ],
+  "faq": [
+    {
+      "question": "Is Box Pusher free to play?",
+      "answer": "Yes. Box Pusher is free and runs in your browser, with no download or account."
+    },
+    {
+      "question": "Can every level be solved?",
+      "answer": "Yes. Every level was generated from a solved position and verified by a solver. The par is the minimum number of pushes."
+    },
+    {
+      "question": "Is my progress saved?",
+      "answer": "Yes. The game remembers the levels you cleared and continues from the next one."
+    }
+  ],
+  "category": "Puzzle",
+  "tags": [
+    "box pusher",
+    "crates",
+    "warehouse puzzle",
+    "logic",
+    "sokoban style"
+  ],
+  "author": "PewPlay",
+  "playMode": "SinglePlayer",
+  "orientation": "any",
+  "cover": "cover.jpg",
+  "screenshots": [
+    "screenshots/1.jpg",
+    "screenshots/2.jpg",
+    "screenshots/3.jpg"
+  ],
+  "added": "2026-12-01",
+  "draft": false
+}
