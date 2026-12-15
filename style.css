@@ -101,3 +101,12 @@ body {
   .pp-mode .pp-btn { min-height: 40px; }
   #level-row { font-size: 13.5px; }
 }
+
+/* quattro schede (Gentle/Classic/Expert/Endless ∞): una riga su desktop,
+   2×2 su telefono, niente scorrimento della schermata iniziale */
+.pp-modes { grid-template-columns: repeat(4, 1fr); gap: 10px; }
+@media (max-width: 560px) {
+  .pp-modes { grid-template-columns: 1fr 1fr; }
+  .pp-modes > .pp-mode:first-child,
+  .pp-modes > .pp-mode:last-child:nth-child(even) { grid-column: auto; }
+}

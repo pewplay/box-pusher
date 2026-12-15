@@ -3,6 +3,8 @@
 //  Push every crate onto a marked spot. You can push, never pull.
 //  80 levels in levels.js, generated backwards from solved rooms
 //  and verified by a solver; par is the minimum number of pushes.
+//  Endless mode generates fresh rooms the same backwards way, so
+//  every endless room is solvable by construction, forever.
 //  Graphics and sounds are drawn/played from code. No network.
 // ================================================================
 (function () {
@@ -63,7 +65,8 @@
   var MODES = {
     gentle:  { label: 'Gentle',  hints: Infinity, undos: Infinity, warn: true,  mult: 1 },
     classic: { label: 'Classic', hints: 3,        undos: Infinity, warn: false, mult: 1 },
-    expert:  { label: 'Expert',  hints: 0,        undos: 5,        warn: false, mult: 1.5 }
+    expert:  { label: 'Expert',  hints: 0,        undos: 5,        warn: false, mult: 1.5 },
+    endless: { label: 'Endless ∞', hints: Infinity, undos: Infinity, warn: true, mult: 1 }
   };
   var mode = MODES[store.get('mode', 'classic')] ? store.get('mode', 'classic') : 'classic';
 
@@ -72,10 +75,17 @@
   var moves = 0, pushes = 0, history = [], done = false, paused = false, playing = false;
   var facing = [0, 1], anim = null, path = [], queued = null, held = null, repT = 0;
   var hintsLeft = 0, undosLeft = 0, hintMark = null, deadSet = new Set(), particles = [];
+  // endless run: generated rooms, cumulative score, separate best keys
+  var endless = false, roomNo = 0, endlessScore = 0, runSeed = 0;
+  var curRows = null, curPar = 0, curSolution = null;
 
   function load(i) {
     idx = Math.max(0, Math.min(LEVELS.length - 1, i));
-    var rows = LEVELS[idx].map;
+    curRows = LEVELS[idx].map; curPar = LEVELS[idx].par; curSolution = null;
+    loadRows(curRows);
+  }
+  function loadCurrent() { if (endless) loadRows(curRows); else load(idx); }
+  function loadRows(rows) {
     H0 = rows.length; W0 = Math.max.apply(null, rows.map(function (r) { return r.length; }));
     walls = new Set(); goals = new Set(); boxes = new Set();
     rows.forEach(function (row, y) {
@@ -210,6 +220,128 @@
     return null;
   }
 
+
+  // ---- endless room generator: backwards pulls from a solved room ----
+  // Crates start on their spots; each reverse pull is a legal move, so
+  // replaying the pulls backwards (negated) always solves the room.
+  function mulberry32(seed) {
+    var a = seed >>> 0;
+    return function () {
+      a |= 0; a = a + 0x6D2B79F5 | 0;
+      var t = Math.imul(a ^ a >>> 15, 1 | a);
+      t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+  function generateRoom(n, seed) {
+    var rnd = mulberry32(seed);
+    var size = 7 + Math.min(2, Math.floor((n - 1) / 3));        // 7 -> 9
+    var crates = 2 + Math.min(2, Math.floor((n - 1) / 2));      // 2 -> 4
+    var wantPulls = Math.min(30, 6 + n * 2);                    // longer rooms
+    var wantWalls = Math.min(7, 2 + Math.floor(n / 2));
+    for (var attempt = 0; attempt < 300; attempt++) {
+      var wallSet = new Set(), x, y, k;
+      for (x = 0; x < size; x++) { wallSet.add(x); wallSet.add((size - 1) * size + x); }
+      for (y = 0; y < size; y++) { wallSet.add(y * size); wallSet.add(y * size + size - 1); }
+      var inner = [];
+      for (y = 1; y < size - 1; y++) for (x = 1; x < size - 1; x++) inner.push(y * size + x);
+      // scatter interior wall blocks, keeping the floor fully connected
+      var shuffled = inner.slice().sort(function () { return rnd() - 0.5; });
+      var placed = 0;
+      for (var si = 0; si < shuffled.length && placed < wantWalls; si++) {
+        var cand = shuffled[si];
+        wallSet.add(cand);
+        var floorCells = inner.filter(function (c) { return !wallSet.has(c); });
+        var seenF = new Set([floorCells[0]]), qf = [floorCells[0]];
+        while (qf.length) {
+          var cf = qf.pop(), cfx = cf % size, cfy = (cf / size) | 0;
+          [[1,0],[-1,0],[0,1],[0,-1]].forEach(function (d) {
+            var nf = (cfy + d[1]) * size + cfx + d[0];
+            if (cfx + d[0] < 0 || cfy + d[1] < 0 || cfx + d[0] >= size || cfy + d[1] >= size) return;
+            if (wallSet.has(nf) || seenF.has(nf)) return;
+            seenF.add(nf); qf.push(nf);
+          });
+        }
+        if (seenF.size === floorCells.length) placed++;
+        else wallSet.delete(cand);
+      }
+      var free = inner.filter(function (c) { return !wallSet.has(c); })
+        .sort(function () { return rnd() - 0.5; });
+      if (free.length < crates + 6) continue;
+      var goalSet = new Set(free.slice(0, crates));
+      var boxSet = new Set(goalSet);
+      var pl = free[crates + Math.floor(rnd() * Math.min(6, free.length - crates))];
+      var movesLog = [], pulls = 0, guard = 0;
+      function walkDirs(from, to) {
+        var prev = new Map([[from, -1]]), q = [from];
+        for (var i = 0; i < q.length; i++) {
+          var c = q[i]; if (c === to) break;
+          var cx = c % size, cy = (c / size) | 0;
+          [[1,0],[-1,0],[0,1],[0,-1]].forEach(function (d) {
+            var nx = cx + d[0], ny = cy + d[1], nn = ny * size + nx;
+            if (nx < 0 || ny < 0 || nx >= size || ny >= size || prev.has(nn) || wallSet.has(nn) || boxSet.has(nn)) return;
+            prev.set(nn, c); q.push(nn);
+          });
+        }
+        if (!prev.has(to)) return null;
+        var steps = [], c2 = to;
+        while (prev.get(c2) !== -1) {
+          var pp = prev.get(c2);
+          steps.unshift([c2 % size - pp % size, ((c2 / size) | 0) - ((pp / size) | 0)]);
+          c2 = pp;
+        }
+        return steps;
+      }
+      while (pulls < wantPulls && guard++ < 600) {
+        var bl = Array.from(boxSet);
+        var b = bl[Math.floor(rnd() * bl.length)];
+        var bx = b % size, by = (b / size) | 0;
+        var dirs = [[1,0],[-1,0],[0,1],[0,-1]].sort(function () { return rnd() - 0.5; });
+        var did = false;
+        for (var di = 0; di < 4 && !did; di++) {
+          var dx = dirs[di][0], dy = dirs[di][1];
+          var stand = (by + dy) * size + bx + dx;       // player next to crate
+          var dest = (by + 2 * dy) * size + bx + 2 * dx; // player steps away
+          if (bx + 2 * dx < 0 || by + 2 * dy < 0 || bx + 2 * dx >= size || by + 2 * dy >= size) continue;
+          if (wallSet.has(stand) || boxSet.has(stand) || wallSet.has(dest) || boxSet.has(dest)) continue;
+          var walk = walkDirs(pl, stand);
+          if (!walk) continue;
+          walk.forEach(function (w) { movesLog.push(w); });
+          movesLog.push([dx, dy]);                       // the pull itself
+          boxSet.delete(b); boxSet.add(stand); pl = dest; pulls++; did = true;
+        }
+        if (!did && guard > 200) break;
+      }
+      var offGoal = 0;
+      boxSet.forEach(function (b2) { if (!goalSet.has(b2)) offGoal++; });
+      if (pulls < Math.max(4, wantPulls - 6) || offGoal < Math.min(2, crates)) continue;
+      var rows = [];
+      for (y = 0; y < size; y++) {
+        var row = '';
+        for (x = 0; x < size; x++) {
+          k = y * size + x;
+          if (wallSet.has(k)) row += '#';
+          else if (boxSet.has(k)) row += goalSet.has(k) ? '*' : '$';
+          else if (k === pl) row += goalSet.has(k) ? '+' : '@';
+          else row += goalSet.has(k) ? '.' : ' ';
+        }
+        rows.push(row);
+      }
+      // forward solution: reverse the recorded player moves, negated
+      var solution = movesLog.slice().reverse().map(function (m) { return [-m[0], -m[1]]; });
+      return { map: rows, par: pulls, solution: solution, crates: crates, size: size };
+    }
+    return null;
+  }
+  function nextEndlessRoom() {
+    var gen = generateRoom(roomNo, (runSeed ^ Math.imul(roomNo, 2654435761)) >>> 0);
+    if (!gen) { // practically unreachable; fall back to a campaign room
+      gen = { map: LEVELS[(roomNo - 1) % LEVELS.length].map, par: LEVELS[(roomNo - 1) % LEVELS.length].par, solution: null };
+    }
+    curRows = gen.map; curPar = gen.par; curSolution = gen.solution;
+    loadRows(curRows);
+  }
+
   // ---- moves ----
   function step(dx, dy) {
     if (done || paused || !playing) return false;
@@ -283,7 +415,8 @@
   }
   function win() {
     done = true; path = []; queued = null; held = null;
-    var par = LEVELS[idx].par;
+    if (endless) { winEndless(); return; }
+    var par = curPar;
     var stars = pushes <= par ? 3 : (pushes <= par + 3 ? 2 : 1);
     var score = Math.round(Math.max(200, 1000 - 40 * Math.max(0, pushes - par)) * MODES[mode].mult);
     var best = store.get('best', {}), prevBest = best[idx];
@@ -307,6 +440,27 @@
       function () { if (last) toMenu(); else { hideOverlay(); load(idx + 1); } },
       'Main menu', toMenu,
       'Replay level', function () { hideOverlay(); load(idx); }
+    );
+    updateHud();
+  }
+
+  function winEndless() {
+    var stars = pushes <= curPar ? 3 : (pushes <= curPar + 3 ? 2 : 1);
+    var gained = Math.max(200, 1000 - 40 * Math.max(0, pushes - curPar)) + roomNo * 25;
+    endlessScore += gained;
+    if (endlessScore > store.get('endlessBest', 0)) store.set('endlessBest', endlessScore);
+    if (roomNo > store.get('endlessBestRooms', 0)) store.set('endlessBestRooms', roomNo);
+    sfx.win(); burst();
+    showOverlay(
+      '∞ Room ' + roomNo + ' cleared',
+      '★★★'.slice(0, stars) + '☆☆☆'.slice(0, 3 - stars) + '  ·  ' + pushes + ' pushes (target ' + curPar + ') · ' + moves + ' moves\n' +
+      '+' + gained.toLocaleString('en') + ' · Run score ' + endlessScore.toLocaleString('en') +
+      ' · Best ' + store.get('endlessBest', 0).toLocaleString('en') + '\n' +
+      'The next room is generated fresh — rooms keep coming, and keep growing.',
+      'Next room ∞',
+      function () { hideOverlay(); roomNo++; nextEndlessRoom(); },
+      'Main menu', toMenu,
+      'Replay room', function () { hideOverlay(); endlessScore -= gained; loadRows(curRows); }
     );
     updateHud();
   }
@@ -516,11 +670,13 @@
   function setMessage(t) { $('message').textContent = t; }
   function updateHud() {
     if (!W0) return;
-    $('hud-level').textContent = 'Level ' + (idx + 1) + ' of ' + LEVELS.length + ' · ' + MODES[mode].label;
-    $('hud-pushes').textContent = pushes + ' pushes · par ' + LEVELS[idx].par + ' · ' + moves + ' moves';
+    $('hud-level').textContent = endless
+      ? '∞ Room ' + roomNo + ' · Score ' + endlessScore.toLocaleString('en')
+      : 'Level ' + (idx + 1) + ' of ' + LEVELS.length + ' · ' + MODES[mode].label;
+    $('hud-pushes').textContent = pushes + ' pushes · ' + (endless ? 'target ' : 'par ') + curPar + ' · ' + moves + ' moves';
     $('hud-target').textContent = onTarget() + '/' + goals.size + ' on target';
-    $('btn-prev').disabled = idx === 0;
-    $('btn-next').disabled = idx >= Math.min(LEVELS.length - 1, store.get('max', 0));
+    $('btn-prev').disabled = endless || idx === 0;
+    $('btn-next').disabled = endless || idx >= Math.min(LEVELS.length - 1, store.get('max', 0));
     $('btn-undo').disabled = !history.length || done;
     $('btn-undo').textContent = undosLeft === Infinity ? 'Undo' : 'Undo (' + undosLeft + ')';
     $('btn-hint').disabled = done || hintsLeft <= 0;
@@ -535,6 +691,12 @@
     ['gentle', 'classic', 'expert'].forEach(function (m) {
       if (bs[m]) bits.push(MODES[m].label + ' best ' + bs[m].toLocaleString('en'));
     });
+    if (store.get('endlessBest', 0)) {
+      bits.push('Endless ∞ best ' + store.get('endlessBest', 0).toLocaleString('en') +
+        ' (' + store.get('endlessBestRooms', 0) + ' rooms)');
+    }
+    $('btn-endless').textContent = store.get('endlessBest', 0)
+      ? 'Play ∞ · best ' + store.get('endlessBest', 0).toLocaleString('en') : 'Play ∞';
     $('record').textContent = bits.join(' · ');
     var sel = $('level-select'), max = Math.min(LEVELS.length - 1, store.get('max', 0));
     sel.innerHTML = '';
@@ -546,6 +708,7 @@
     sel.value = cur;
   }
   function startGame(m) {
+    endless = false;
     mode = m; store.set('mode', m);
     store.set('played', store.get('played', 0) + 1);
     playing = true; paused = false;
@@ -555,6 +718,20 @@
     hideOverlay();
     load(parseInt($('level-select').value, 10) || 0);
     resize();
+  }
+  function startEndless() {
+    endless = true; mode = 'endless'; store.set('mode', 'endless');
+    store.set('played', store.get('played', 0) + 1);
+    roomNo = 1; endlessScore = 0;
+    runSeed = (Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0;
+    playing = true; paused = false;
+    $('start').classList.add('hidden');
+    $('hud').classList.remove('hidden');
+    $('stage').classList.remove('hidden');
+    hideOverlay();
+    nextEndlessRoom();
+    resize();
+    setMessage('∞ Endless: clear the room, the next one is generated fresh.');
   }
   function toMenu() {
     playing = false; paused = false; held = null;
@@ -566,7 +743,7 @@
   }
   var ovPrimaryFn = null, ovSecondaryFn = null, ovTertiaryFn = null;
   function showOverlay(title, text, primary, primaryFn, secondary, secondaryFn, tertiary, tertiaryFn) {
-    $('ov-title').textContent = MODES[mode].label + ' · Level ' + (idx + 1);
+    $('ov-title').textContent = endless ? 'Endless ∞ · Room ' + roomNo : MODES[mode].label + ' · Level ' + (idx + 1);
     $('ov-name').textContent = title;
     $('ov-text').textContent = text;
     $('ov-primary').textContent = primary; ovPrimaryFn = primaryFn;
@@ -581,10 +758,13 @@
     if (!playing || done || paused) return;
     paused = true; held = null;
     showOverlay('Paused',
-      'Level ' + (idx + 1) + ' · ' + pushes + ' pushes (par ' + LEVELS[idx].par + ') · ' + onTarget() + '/' + goals.size + ' crates on target.',
+      (endless ? '∞ Room ' + roomNo + ' · run score ' + endlessScore.toLocaleString('en')
+               : 'Level ' + (idx + 1)) +
+      ' · ' + pushes + ' pushes (' + (endless ? 'target ' : 'par ') + curPar + ') · ' + onTarget() + '/' + goals.size + ' crates on target.',
       'Resume', function () { paused = false; hideOverlay(); },
       'Main menu', toMenu,
-      'Restart level', function () { paused = false; hideOverlay(); load(idx); });
+      endless ? 'Restart room' : 'Restart level',
+      function () { paused = false; hideOverlay(); loadCurrent(); });
   }
 
   // ---- input ----
@@ -603,7 +783,7 @@
       e.preventDefault();
       if (!e.repeat) { path = []; queued = KEYS[e.code]; held = KEYS[e.code]; repT = 0.24; }
     } else if (e.code === 'KeyZ' || e.code === 'Backspace') { e.preventDefault(); undo(); }
-    else if (e.code === 'KeyR') load(idx);
+    else if (e.code === 'KeyR') loadCurrent();
     else if (e.code === 'KeyH') useHint();
   });
   document.addEventListener('keyup', function (e) {
@@ -643,9 +823,10 @@
   $('btn-gentle').addEventListener('click', function () { startGame('gentle'); });
   $('btn-classic').addEventListener('click', function () { startGame('classic'); });
   $('btn-expert').addEventListener('click', function () { startGame('expert'); });
+  $('btn-endless').addEventListener('click', startEndless);
   $('btn-undo').addEventListener('click', undo);
   $('btn-hint').addEventListener('click', useHint);
-  $('btn-restart').addEventListener('click', function () { if (!done) load(idx); });
+  $('btn-restart').addEventListener('click', function () { if (!done) loadCurrent(); });
   $('btn-prev').addEventListener('click', function () { if (idx > 0) load(idx - 1); });
   $('btn-next').addEventListener('click', function () { if (idx < LEVELS.length - 1) load(idx + 1); });
   $('btn-pause').addEventListener('click', pauseGame);
@@ -701,10 +882,14 @@
         idx: idx, mode: mode, moves: moves, pushes: pushes, done: done, paused: paused,
         player: player, boxes: Array.from(boxes), onTarget: onTarget(),
         hintsLeft: hintsLeft, undosLeft: undosLeft, dead: Array.from(deadSet),
+        endless: endless, roomNo: roomNo, endlessScore: endlessScore, par: curPar,
+        rows: curRows, solution: curSolution,
         hint: hintMark ? { walk: hintMark.walk.length, push: hintMark.push } : null
       };
     },
     solveHint: solveHint,
-    load: load
+    load: load,
+    generateRoom: generateRoom,
+    startEndless: startEndless
   };
 })();
