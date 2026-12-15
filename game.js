@@ -1,261 +1,710 @@
 // ================================================================
-//  BOX PUSHER — PewPlay
-//  @bg #2a2620
-//  @accent #f2b544
-//  @files art.js levels.js
-//  Spingi le casse sulle croci del magazzino. Si spinge e basta:
-//  una cassa contro il muro resta lì. Tutti i livelli sono risolvibili.
+//  BOX PUSHER — PewPlay original
+//  Push every crate onto a marked spot. You can push, never pull.
+//  80 levels in levels.js, generated backwards from solved rooms
+//  and verified by a solver; par is the minimum number of pushes.
+//  Graphics and sounds are drawn/played from code. No network.
 // ================================================================
 (function () {
   'use strict';
-  const { clamp, sfx, store, lerp } = PP;
-  const A = PP.art;
+  var LEVELS = window.BOX_LEVELS;
+  var $ = function (id) { return document.getElementById(id); };
+  var canvas = $('game'), ctx = canvas.getContext('2d');
+  var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-  const GAME_ID = 'box-pusher';
-  const LEVELS = window.BOX_LEVELS;
+  // ---- storage (same keys as the previous version) ----
+  var store = {
+    get: function (k, fb) {
+      try { var v = localStorage.getItem('box-pusher:' + k); return v === null ? fb : JSON.parse(v); }
+      catch (e) { return fb; }
+    },
+    set: function (k, v) { try { localStorage.setItem('box-pusher:' + k, JSON.stringify(v)); } catch (e) { /* full/blocked */ } }
+  };
+  var muted = store.get('muted', false);
 
-  let idx, walls, goals, boxes, player, W0, H0, moves, pushes, history, anim, path, done, facing, time;
-  let geo = {}, btns = {};
+  // ---- sound, all from code ----
+  var AC = null;
+  function tone(f, dur, type, vol, slide) {
+    if (muted) return;
+    try {
+      AC = AC || new (window.AudioContext || window.webkitAudioContext)();
+      if (AC.state === 'suspended') AC.resume();
+      var o = AC.createOscillator(), g = AC.createGain(), t = AC.currentTime;
+      o.type = type || 'sine'; o.frequency.setValueAtTime(f, t);
+      if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(40, slide), t + dur);
+      g.gain.setValueAtTime(vol || 0.06, t);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(g); g.connect(AC.destination); o.start(t); o.stop(t + dur);
+    } catch (e) { /* no audio */ }
+  }
+  function scrape() {
+    if (muted) return;
+    try {
+      AC = AC || new (window.AudioContext || window.webkitAudioContext)();
+      var len = AC.sampleRate * 0.09, buf = AC.createBuffer(1, len, AC.sampleRate), d = buf.getChannelData(0);
+      for (var i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+      var src = AC.createBufferSource(), f = AC.createBiquadFilter(), g = AC.createGain();
+      f.type = 'lowpass'; f.frequency.value = 520; g.gain.value = 0.10;
+      src.buffer = buf; src.connect(f); f.connect(g); g.connect(AC.destination); src.start();
+    } catch (e) { /* no audio */ }
+  }
+  var sfx = {
+    step: function (n) { tone(210 + (n % 2) * 30, 0.03, 'triangle', 0.025); },
+    push: scrape,
+    blocked: function () { tone(140, 0.06, 'square', 0.035); },
+    onGoal: function () { tone(660, 0.09, 'triangle', 0.07); setTimeout(function () { tone(880, 0.1, 'triangle', 0.06); }, 70); },
+    undo: function () { tone(420, 0.07, 'sine', 0.05, 300); },
+    hint: function () { tone(990, 0.08, 'sine', 0.05); },
+    dead: function () { tone(180, 0.16, 'sawtooth', 0.04, 110); },
+    win: function () { [523, 659, 784, 1047].forEach(function (f, i) { setTimeout(function () { tone(f, 0.16, 'triangle', 0.07); }, i * 95); }); }
+  };
+
+  // ---- modes ----
+  var MODES = {
+    gentle:  { label: 'Gentle',  hints: Infinity, undos: Infinity, warn: true,  mult: 1 },
+    classic: { label: 'Classic', hints: 3,        undos: Infinity, warn: false, mult: 1 },
+    expert:  { label: 'Expert',  hints: 0,        undos: 5,        warn: false, mult: 1.5 }
+  };
+  var mode = MODES[store.get('mode', 'classic')] ? store.get('mode', 'classic') : 'classic';
+
+  // ---- state ----
+  var idx = 0, W0 = 0, H0 = 0, walls, goals, boxes, player, floorSet;
+  var moves = 0, pushes = 0, history = [], done = false, paused = false, playing = false;
+  var facing = [0, 1], anim = null, path = [], queued = null, held = null, repT = 0;
+  var hintsLeft = 0, undosLeft = 0, hintMark = null, deadSet = new Set(), particles = [];
 
   function load(i) {
-    idx = clamp(i, 0, LEVELS.length - 1);
-    const rows = LEVELS[idx].map;
-    H0 = rows.length; W0 = Math.max(...rows.map(r => r.length));
+    idx = Math.max(0, Math.min(LEVELS.length - 1, i));
+    var rows = LEVELS[idx].map;
+    H0 = rows.length; W0 = Math.max.apply(null, rows.map(function (r) { return r.length; }));
     walls = new Set(); goals = new Set(); boxes = new Set();
-    rows.forEach((row, y) => [...row].forEach((ch, x) => {
-      const k = y * W0 + x;
-      if (ch === '#') walls.add(k);
-      if (ch === '.' || ch === '*' || ch === '+') goals.add(k);
-      if (ch === '$' || ch === '*') boxes.add(k);
-      if (ch === '@' || ch === '+') player = k;
-    }));
-    moves = 0; pushes = 0; history = []; anim = null; path = []; done = false; facing = [0, 1]; time = 0;
+    rows.forEach(function (row, y) {
+      row.split('').forEach(function (ch, x) {
+        var k = y * W0 + x;
+        if (ch === '#') walls.add(k);
+        if (ch === '.' || ch === '*' || ch === '+') goals.add(k);
+        if (ch === '$' || ch === '*') boxes.add(k);
+        if (ch === '@' || ch === '+') player = k;
+      });
+    });
+    // floor = cells reachable from the player ignoring crates
+    floorSet = new Set([player]);
+    var q = [player];
+    while (q.length) {
+      var c = q.pop(), cx = c % W0, cy = (c / W0) | 0;
+      [[1, 0], [-1, 0], [0, 1], [0, -1]].forEach(function (d) {
+        var nx = cx + d[0], ny = cy + d[1], n = ny * W0 + nx;
+        if (nx < 0 || ny < 0 || nx >= W0 || ny >= H0 || floorSet.has(n) || walls.has(n)) return;
+        floorSet.add(n); q.push(n);
+      });
+    }
+    moves = 0; pushes = 0; history = []; done = false; anim = null; path = []; queued = null;
+    facing = [0, 1]; hintMark = null; particles = [];
+    hintsLeft = MODES[mode].hints; undosLeft = MODES[mode].undos;
+    refreshDead();
+    updateHud(); setMessage('');
   }
-  function start() { load(store.get('cur', 0)); store.set('played', store.get('played', 0) + 1); }
+  function solved() { var ok = true; boxes.forEach(function (b) { if (!goals.has(b)) ok = false; }); return ok; }
+  function onTarget() { var n = 0; boxes.forEach(function (b) { if (goals.has(b)) n++; }); return n; }
 
-  const solved = () => [...boxes].every(b => goals.has(b));
+  // ---- deadlock detection (corner, wall segment, 2x2 block) ----
+  function isWall(x, y) { return x < 0 || y < 0 || x >= W0 || y >= H0 || walls.has(y * W0 + x); }
+  function crateDead(k) {
+    if (goals.has(k)) return false;
+    var x = k % W0, y = (k / W0) | 0;
+    var up = isWall(x, y - 1), dn = isWall(x, y + 1), lf = isWall(x - 1, y), rt = isWall(x + 1, y);
+    if ((up || dn) && (lf || rt)) return true; // corner
+    // against a horizontal wall: dead if the whole segment is walled, goal-free, closed
+    if (up || dn) {
+      var side = up ? -1 : 1, a = x, b = x, segGoal = goals.has(k), open = false;
+      while (!isWall(a - 1, y)) { a--; if (goals.has(y * W0 + a)) segGoal = true; if (!isWall(a, y + side)) open = true; }
+      while (!isWall(b + 1, y)) { b++; if (goals.has(y * W0 + b)) segGoal = true; if (!isWall(b, y + side)) open = true; }
+      if (!segGoal && !open) return true;
+    }
+    if (lf || rt) {
+      var side2 = lf ? -1 : 1, a2 = y, b2 = y, segGoal2 = goals.has(k), open2 = false;
+      while (!isWall(x, a2 - 1)) { a2--; if (goals.has(a2 * W0 + x)) segGoal2 = true; if (!isWall(x + side2, a2)) open2 = true; }
+      while (!isWall(x, b2 + 1)) { b2++; if (goals.has(b2 * W0 + x)) segGoal2 = true; if (!isWall(x + side2, b2)) open2 = true; }
+      if (!segGoal2 && !open2) return true;
+    }
+    // 2x2 block of crates/walls containing a crate off target
+    for (var oy = -1; oy <= 0; oy++) for (var ox = -1; ox <= 0; ox++) {
+      var cells = [[x + ox, y + oy], [x + ox + 1, y + oy], [x + ox, y + oy + 1], [x + ox + 1, y + oy + 1]];
+      var solid = cells.every(function (c) { return isWall(c[0], c[1]) || boxes.has(c[1] * W0 + c[0]); });
+      var anyOff = cells.some(function (c) { var kk = c[1] * W0 + c[0]; return boxes.has(kk) && !goals.has(kk); });
+      if (solid && anyOff) return true;
+    }
+    return false;
+  }
+  function refreshDead() {
+    deadSet = new Set();
+    boxes.forEach(function (b) { if (crateDead(b)) deadSet.add(b); });
+  }
+
+  // ---- solver for hints: BFS over pushes, player region normalised ----
+  function solveHint() {
+    function region(start, boxSet) {
+      var seen = new Set([start]), q = [start], rep = start;
+      while (q.length) {
+        var c = q.pop(); if (c < rep) rep = c;
+        var cx = c % W0, cy = (c / W0) | 0;
+        [[1, 0], [-1, 0], [0, 1], [0, -1]].forEach(function (d) {
+          var nx = cx + d[0], ny = cy + d[1], n = ny * W0 + nx;
+          if (nx < 0 || ny < 0 || nx >= W0 || ny >= H0 || seen.has(n) || walls.has(n) || boxSet.has(n)) return;
+          seen.add(n); q.push(n);
+        });
+      }
+      return { seen: seen, rep: rep };
+    }
+    function walkPath(from, to, boxSet) {
+      var prev = new Map([[from, -1]]), q = [from];
+      for (var i = 0; i < q.length; i++) {
+        var c = q[i]; if (c === to) break;
+        var cx = c % W0, cy = (c / W0) | 0;
+        [[1, 0], [-1, 0], [0, 1], [0, -1]].forEach(function (d) {
+          var nx = cx + d[0], ny = cy + d[1], n = ny * W0 + nx;
+          if (nx < 0 || ny < 0 || nx >= W0 || ny >= H0 || prev.has(n) || walls.has(n) || boxSet.has(n)) return;
+          prev.set(n, c); q.push(n);
+        });
+      }
+      if (!prev.has(to)) return null;
+      var steps = [], c2 = to;
+      while (prev.get(c2) !== -1) { var p = prev.get(c2); steps.unshift([c2 % W0 - p % W0, ((c2 / W0) | 0) - ((p / W0) | 0)]); c2 = p; }
+      return steps;
+    }
+    var startBoxes = new Set(boxes);
+    var keyOf = function (bs, rep) { return Array.from(bs).sort(function (a, b) { return a - b; }).join(',') + '|' + rep; };
+    var r0 = region(player, startBoxes);
+    var seen = new Set([keyOf(startBoxes, r0.rep)]);
+    var queue = [{ boxes: startBoxes, player: player, first: null }];
+    var DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    while (queue.length) {
+      var cur = queue.shift();
+      var reg = region(cur.player, cur.boxes);
+      var doneAll = true;
+      cur.boxes.forEach(function (b) { if (!goals.has(b)) doneAll = false; });
+      if (doneAll) return cur.first; // first walk+push of an optimal-push solution
+      var blist = Array.from(cur.boxes);
+      for (var bi = 0; bi < blist.length; bi++) {
+        var b = blist[bi], bx = b % W0, by = (b / W0) | 0;
+        for (var di = 0; di < 4; di++) {
+          var dx = DIRS[di][0], dy = DIRS[di][1];
+          var stand = (by - dy) * W0 + (bx - dx), dest = (by + dy) * W0 + (bx + dx);
+          if (bx - dx < 0 || by - dy < 0 || bx + dx < 0 || by + dy < 0) continue;
+          if (!reg.seen.has(stand) || walls.has(dest) || cur.boxes.has(dest)) continue;
+          var nb = new Set(cur.boxes); nb.delete(b); nb.add(dest);
+          var nr = region(b, nb);
+          var k = keyOf(nb, nr.rep);
+          if (seen.has(k)) continue;
+          seen.add(k);
+          var first = cur.first;
+          if (!first) {
+            var walk = walkPath(cur.player, stand, cur.boxes) || [];
+            first = { walk: walk, push: [dx, dy], crate: b, dest: dest };
+          }
+          queue.push({ boxes: nb, player: b, first: first });
+        }
+      }
+      if (seen.size > 400000) return null; // safety net, rooms are tiny
+    }
+    return null;
+  }
+
+  // ---- moves ----
   function step(dx, dy) {
-    if (done || anim) return false;
-    const x = player % W0, y = (player / W0) | 0, n = (y + dy) * W0 + x + dx;
+    if (done || paused || !playing) return false;
+    var x = player % W0, y = (player / W0) | 0;
+    var nx = x + dx, ny = y + dy, n = ny * W0 + nx;
     facing = [dx, dy];
-    if (walls.has(n)) return false;
+    if (nx < 0 || ny < 0 || nx >= W0 || ny >= H0 || walls.has(n)) { sfx.blocked(); return false; }
     if (boxes.has(n)) {
-      const b2 = (y + 2 * dy) * W0 + x + 2 * dx;
-      if (walls.has(b2) || boxes.has(b2)) { sfx.tone(140, 0.05, 'square', 0.04); return false; }
-      history.push({ boxes: new Set(boxes), player, moves, pushes });
+      var b2 = (y + 2 * dy) * W0 + (x + 2 * dx);
+      if (x + 2 * dx < 0 || y + 2 * dy < 0 || x + 2 * dx >= W0 || y + 2 * dy >= H0 || walls.has(b2) || boxes.has(b2)) {
+        sfx.blocked(); return false;
+      }
+      history.push({ boxes: new Set(boxes), player: player, moves: moves, pushes: pushes });
       boxes.delete(n); boxes.add(b2);
-      anim = { from: player, to: n, box: [n, b2], t: 0 };
-      player = n; moves++; pushes++;
-      sfx.noise(0.08, 0.06, 500);
-      if (goals.has(b2)) sfx.tone(660, 0.08, 'triangle', 0.08);
+      anim = { from: player, to: n, boxFrom: n, boxTo: b2, t: 0 };
+      player = n; moves++; pushes++; hintMark = null;
+      sfx.push();
+      if (goals.has(b2)) sfx.onGoal();
+      refreshDead();
+      if (MODES[mode].warn && deadSet.size) { sfx.dead(); setMessage('That crate is stuck ✕ — undo or restart.'); }
+      else setMessage('');
+      updateHud();
       return true;
     }
-    history.push({ boxes: new Set(boxes), player, moves, pushes });
+    history.push({ boxes: new Set(boxes), player: player, moves: moves, pushes: pushes });
     anim = { from: player, to: n, t: 0 };
     player = n; moves++;
-    sfx.tone(220 + (moves % 2) * 30, 0.02, 'triangle', 0.03);
+    sfx.step(moves);
+    updateHud();
     return true;
   }
   function undo() {
-    const h = history.pop(); if (!h || done) return;
-    boxes = h.boxes; player = h.player; moves = h.moves; pushes = h.pushes; anim = null; path = [];
-    sfx.tone(420, 0.06, 'sine', 0.06, 300);
+    if (done || paused || !playing) return;
+    if (!history.length) { setMessage('Nothing to undo.'); return; }
+    if (undosLeft <= 0) { setMessage('No undos left in Expert — restart the level.'); sfx.blocked(); return; }
+    var h = history.pop();
+    boxes = h.boxes; player = h.player; moves = h.moves; pushes = h.pushes;
+    anim = null; path = []; queued = null; hintMark = null;
+    if (undosLeft !== Infinity) undosLeft--;
+    refreshDead(); sfx.undo(); setMessage('');
+    updateHud();
   }
-  function win() {
-    done = true;
-    const best = store.get('best', {}), prev = best[idx], rec = prev === undefined || pushes < prev;
-    if (rec) best[idx] = pushes; store.set('best', best);
-    store.set('cur', Math.min(LEVELS.length - 1, idx + 1));
-    store.set('max', Math.max(store.get('max', 0), idx + 1));
-    sfx.win();
-    PP.burst(PP.W / 2, PP.H / 2, ['#f2b544', '#fff', '#7cf0a4'], 60, 400, 5, 1.4, 300);
-    PP.game.overDelay = 1000;
-    PP.result({ title: `Level ${idx + 1} complete`, score: pushes, label: 'pushes', record: false,
-      stats: [{ label: 'Moves', value: moves }, { label: 'Best pushes', value: Math.min(prev ?? pushes, pushes) }, { label: 'Par', value: LEVELS[idx].par }],
-      buttons: idx < LEVELS.length - 1 ? [{ label: 'Next level', onClick: () => { PP.hideMenu(); PP.state = 'playing'; load(idx + 1); } }] : [] });
+  function useHint() {
+    if (done || paused || !playing || anim) return;
+    if (hintsLeft <= 0) { setMessage(mode === 'expert' ? 'No hints in Expert.' : 'No hints left on this level.'); sfx.blocked(); return; }
+    var h = solveHint();
+    if (!h) { setMessage('No way through from here — undo or restart.'); sfx.dead(); return; }
+    if (hintsLeft !== Infinity) hintsLeft--;
+    hintMark = h;
+    var names = { '1,0': 'right', '-1,0': 'left', '0,1': 'down', '0,-1': 'up' };
+    setMessage(h.walk.length
+      ? 'Hint: walk to the dashed tile, then push ' + names[h.push.join(',')] + '.'
+      : 'Hint: push the crate ' + names[h.push.join(',')] + '.');
+    sfx.hint(); updateHud();
   }
-  // cammino più breve verso una casella libera
   function walkTo(t) {
-    const prev = new Map([[player, -1]]), q = [player];
-    for (let k = 0; k < q.length; k++) {
-      const c = q[k]; if (c === t) break;
-      const x = c % W0, y = (c / W0) | 0;
-      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const n = (y + dy) * W0 + x + dx; if (x + dx < 0 || x + dx >= W0 || prev.has(n) || walls.has(n) || boxes.has(n)) continue; prev.set(n, c); q.push(n); }
+    var prev = new Map([[player, -1]]), q = [player];
+    for (var i = 0; i < q.length; i++) {
+      var c = q[i]; if (c === t) break;
+      var cx = c % W0, cy = (c / W0) | 0;
+      [[1, 0], [-1, 0], [0, 1], [0, -1]].forEach(function (d) {
+        var nx = cx + d[0], ny = cy + d[1], n = ny * W0 + nx;
+        if (nx < 0 || ny < 0 || nx >= W0 || ny >= H0 || prev.has(n) || walls.has(n) || boxes.has(n)) return;
+        prev.set(n, c); q.push(n);
+      });
     }
     if (!prev.has(t)) return false;
-    const steps = []; for (let c = t; prev.get(c) !== -1; c = prev.get(c)) { const p = prev.get(c); steps.unshift([c % W0 - p % W0, ((c / W0) | 0) - ((p / W0) | 0)]); }
+    var steps = [], c2 = t;
+    while (prev.get(c2) !== -1) { var p = prev.get(c2); steps.unshift([c2 % W0 - p % W0, ((c2 / W0) | 0) - ((p / W0) | 0)]); c2 = p; }
     path = steps; return true;
   }
-
-  // ── GEOMETRIA E DISEGNO ─────────────────────────
-  function layout() {
-    const W = PP.W, H = PP.H, top = 58;
-    const c = Math.floor(Math.min((W - 20) / W0, (H - top - 78) / H0, 72));
-    geo = { W, H, c, x0: Math.round((W - c * W0) / 2), y0: Math.round(top + (H - top - 78 - c * H0) / 2) };
+  function win() {
+    done = true; path = []; queued = null; held = null;
+    var par = LEVELS[idx].par;
+    var stars = pushes <= par ? 3 : (pushes <= par + 3 ? 2 : 1);
+    var score = Math.round(Math.max(200, 1000 - 40 * Math.max(0, pushes - par)) * MODES[mode].mult);
+    var best = store.get('best', {}), prevBest = best[idx];
+    if (prevBest === undefined || pushes < prevBest) best[idx] = pushes;
+    store.set('best', best);
+    var bs = store.get('bestScore', {});
+    if (!bs[mode] || score > bs[mode]) bs[mode] = score;
+    store.set('bestScore', bs);
+    store.set('cur', Math.min(LEVELS.length - 1, idx + 1));
+    store.set('max', Math.max(store.get('max', 0), Math.min(LEVELS.length - 1, idx + 1)));
+    sfx.win();
+    burst();
+    var last = idx >= LEVELS.length - 1;
+    showOverlay(
+      last ? 'Warehouse cleared' : 'Level ' + (idx + 1) + ' complete',
+      '★★★'.slice(0, stars) + '☆☆☆'.slice(0, 3 - stars) + '  ·  ' + pushes + ' pushes (par ' + par + ') · ' + moves + ' moves\n' +
+      'Score ' + score.toLocaleString('en') + (MODES[mode].mult > 1 ? ' (Expert ×1.5)' : '') +
+      ' · Best pushes ' + Math.min(prevBest === undefined ? pushes : prevBest, pushes) +
+      (last ? '\nAll 80 levels done — replay any of them from the menu.' : ''),
+      last ? 'Main menu' : 'Next level',
+      function () { if (last) toMenu(); else { hideOverlay(); load(idx + 1); } },
+      'Main menu', toMenu,
+      'Replay level', function () { hideOverlay(); load(idx); }
+    );
+    updateHud();
   }
-  const cxy = k => ({ x: geo.x0 + (k % W0) * geo.c, y: geo.y0 + ((k / W0) | 0) * geo.c });
-  // pavimento: solo le caselle raggiungibili dall'interno
-  let floorCache = null;
-  function floorSet() {
-    if (floorCache && floorCache.idx === idx) return floorCache.s;
-    const s = new Set([player]), q = [player];
-    for (let k = 0; k < q.length; k++) { const c = q[k], x = c % W0, y = (c / W0) | 0; for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const n = (y + dy) * W0 + x + dx; if (x + dx < 0 || x + dx >= W0 || y + dy < 0 || y + dy >= H0 || s.has(n) || walls.has(n)) continue; s.add(n); q.push(n); } }
-    floorCache = { idx, s }; return s;
-  }
-  function crate(ctx, x, y, s, onGoal) {
-    const m = s * 0.06;
-    A.shadow(ctx, x + s / 2, y + s * 0.92, s * 0.5, s * 0.14, 0.45);
-    ctx.save(); ctx.beginPath(); ctx.roundRect(x + m, y + m, s - 2 * m, s - 2 * m, s * 0.08); ctx.clip();
-    A.fillTex(ctx, 'wood', { color: onGoal ? '#c98d3c' : '#b8813f', dark: '#7a4a1e', rings: 22, seed: 5, warp: 0.5 }, x, y, s, s);
-    ctx.restore();
-    ctx.strokeStyle = '#5a3412'; ctx.lineWidth = Math.max(2, s * 0.07);
-    ctx.beginPath(); ctx.roundRect(x + m * 1.5, y + m * 1.5, s - 3 * m, s - 3 * m, s * 0.06); ctx.stroke();
-    ctx.lineWidth = Math.max(2, s * 0.06);
-    ctx.beginPath(); ctx.moveTo(x + s * 0.18, y + s * 0.18); ctx.lineTo(x + s * 0.82, y + s * 0.82); ctx.moveTo(x + s * 0.82, y + s * 0.18); ctx.lineTo(x + s * 0.18, y + s * 0.82); ctx.stroke();
-    ctx.fillStyle = 'rgba(255,240,210,.18)'; ctx.fillRect(x + m * 2, y + m * 2, s - m * 4, s * 0.06);
-    // chiodi
-    ctx.fillStyle = '#3a2410'; for (const [a, b] of [[0.16, 0.16], [0.84, 0.16], [0.16, 0.84], [0.84, 0.84]]) { ctx.beginPath(); ctx.arc(x + s * a, y + s * b, s * 0.025, 0, Math.PI * 2); ctx.fill(); }
-    if (onGoal) { ctx.fillStyle = 'rgba(124,240,164,.22)'; ctx.beginPath(); ctx.roundRect(x + m, y + m, s - 2 * m, s - 2 * m, s * 0.08); ctx.fill(); }
-  }
-  function worker(ctx, x, y, s) {
-    const cx = x + s / 2, cy = y + s / 2, r = s * 0.3;
-    A.shadow(ctx, cx, cy + r * 0.9, r * 1.1, r * 0.35, 0.45);
-    const [fx, fy] = facing, bob = anim ? Math.sin(anim.t * Math.PI) * s * 0.04 : 0;
-    // corpo (tuta da lavoro)
-    A.ball(ctx, cx, cy + r * 0.25 - bob, r, '#2f6db5', { spec: false });
-    // testa con casco giallo
-    const hx = cx + fx * r * 0.25, hy = cy - r * 0.35 + fy * r * 0.2 - bob;
-    ctx.fillStyle = '#f1c9a5'; ctx.beginPath(); ctx.arc(hx, hy, r * 0.62, 0, Math.PI * 2); ctx.fill();
-    A.ball(ctx, hx - fx * r * 0.08, hy - r * 0.25, r * 0.6, '#f2b544', { light: 0.5 });
-    ctx.fillStyle = '#d99a1f'; ctx.beginPath(); ctx.ellipse(hx + fx * r * 0.35, hy - r * 0.08 + fy * r * 0.2, r * 0.45, r * 0.18, Math.atan2(fy, fx), 0, Math.PI * 2); ctx.fill();
-    if (fy >= 0) { ctx.fillStyle = '#2a2018'; ctx.beginPath(); ctx.arc(hx - r * 0.2 + fx * r * 0.15, hy + r * 0.1, r * 0.07, 0, 7); ctx.arc(hx + r * 0.2 + fx * r * 0.15, hy + r * 0.1, r * 0.07, 0, 7); ctx.fill(); }
-  }
-
-  function draw(ctx, W, H) {
-    if (idx === undefined) load(store.get('cur', 0));
-    layout();
-    A.fillTex(ctx, 'stone', { color: '#3a352e', seed: 41 }, 0, 0, W, H);
-    A.vignette(ctx, W, H, 0.65);
-    const { c } = geo, fl = floorSet();
-    // pavimento a piastrelle di cemento
-    for (const k of fl) {
-      const p = cxy(k);
-      ctx.save(); ctx.beginPath(); ctx.rect(p.x, p.y, c, c); ctx.clip();
-      A.fillTex(ctx, 'stone', { color: '#8d8578', seed: 2 }, p.x, p.y, c, c, -p.x * 0.7, -p.y * 0.7);
-      ctx.restore();
-      ctx.strokeStyle = 'rgba(40,34,28,.35)'; ctx.lineWidth = 1; ctx.strokeRect(p.x + 0.5, p.y + 0.5, c - 1, c - 1);
+  function burst() {
+    if (reduced) return;
+    var r = canvas.getBoundingClientRect();
+    for (var i = 0; i < 46; i++) {
+      particles.push({
+        x: r.width / 2, y: r.height / 2,
+        vx: (Math.random() - 0.5) * 420, vy: -Math.random() * 340 - 60,
+        life: 0.9 + Math.random() * 0.5, t: 0,
+        col: ['#f2b544', '#ef5b3a', '#2ea8a0', '#a78bfa'][i % 4]
+      });
     }
-    // muri in mattoni con spessore
-    for (const k of walls) {
-      const x = k % W0, y = (k / W0) | 0;
-      if (![[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]].some(([dx, dy]) => fl.has((y + dy) * W0 + x + dx) && x + dx >= 0 && x + dx < W0)) continue;
-      const p = cxy(k);
-      ctx.fillStyle = '#5a3a2a'; ctx.fillRect(p.x, p.y, c, c);
-      const bh = c / 3;
-      for (let r = 0; r < 3; r++) for (let b = -1; b < 2; b++) {
-        const bx = p.x + b * c / 2 + (r % 2 ? c / 4 : 0), by = p.y + r * bh;
-        const tone = ((x * 7 + y * 13 + r * 3 + b * 5) % 4) * 0.05;
-        ctx.fillStyle = A.shade('#9a4f35', tone - 0.08);
-        ctx.fillRect(Math.max(p.x, bx + 1), by + 1, Math.min(c / 2 - 2, p.x + c - bx - 1, bx + c / 2 - p.x - 1), bh - 2);
+  }
+
+  // ---- drawing (all from code) ----
+  function theme() { return document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark'; }
+  function resize() {
+    var r = canvas.getBoundingClientRect(), dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = Math.max(260, Math.round(r.width * dpr));
+    canvas.height = Math.max(260, Math.round(r.height * dpr));
+  }
+  function draw() {
+    var W = canvas.width, H = canvas.height, light = theme() === 'light';
+    ctx.fillStyle = light ? '#e9e2d4' : '#17131f';
+    ctx.fillRect(0, 0, W, H);
+    if (!W0) return;
+    var pad = W * 0.035;
+    var c = Math.min((W - pad * 2) / W0, (H - pad * 2) / H0);
+    var x0 = (W - c * W0) / 2, y0 = (H - c * H0) / 2;
+    var pos = function (k) { return { x: x0 + (k % W0) * c, y: y0 + ((k / W0) | 0) * c }; };
+    // floor
+    floorSet.forEach(function (k) {
+      var p = pos(k), alt = ((k % W0) + ((k / W0) | 0)) % 2;
+      ctx.fillStyle = light ? (alt ? '#cfc4ae' : '#d9cfba') : (alt ? '#4a4238' : '#544b3f');
+      ctx.fillRect(p.x, p.y, c + 0.5, c + 0.5);
+      ctx.strokeStyle = light ? 'rgba(90,74,52,.28)' : 'rgba(0,0,0,.35)';
+      ctx.lineWidth = Math.max(1, c * 0.02);
+      ctx.strokeRect(p.x + 0.5, p.y + 0.5, c - 1, c - 1);
+    });
+    // target spots: amber ring + cross
+    goals.forEach(function (g) {
+      var p = pos(g), cx = p.x + c / 2, cy = p.y + c / 2;
+      ctx.strokeStyle = '#f2b544'; ctx.lineWidth = c * 0.07;
+      ctx.beginPath(); ctx.arc(cx, cy, c * 0.32, 0, Math.PI * 2); ctx.stroke();
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(cx - c * 0.16, cy - c * 0.16); ctx.lineTo(cx + c * 0.16, cy + c * 0.16);
+      ctx.moveTo(cx + c * 0.16, cy - c * 0.16); ctx.lineTo(cx - c * 0.16, cy + c * 0.16);
+      ctx.stroke();
+    });
+    // hint ghost: dashed stand tile + arrow on the crate
+    if (hintMark) {
+      var standK = hintMark.crate - hintMark.push[1] * W0 - hintMark.push[0];
+      var sp = pos(standK);
+      ctx.save();
+      ctx.strokeStyle = '#2ea8a0'; ctx.lineWidth = c * 0.06; ctx.setLineDash([c * 0.14, c * 0.1]);
+      ctx.strokeRect(sp.x + c * 0.08, sp.y + c * 0.08, c * 0.84, c * 0.84);
+      ctx.restore();
+    }
+    // walls: bricks, only where they touch the room
+    walls.forEach(function (k) {
+      var x = k % W0, y = (k / W0) | 0, near = false;
+      for (var dy = -1; dy <= 1 && !near; dy++) for (var dx = -1; dx <= 1; dx++) {
+        if (floorSet.has((y + dy) * W0 + x + dx) && x + dx >= 0 && x + dx < W0) { near = true; break; }
       }
-      ctx.fillStyle = 'rgba(255,220,190,.12)'; ctx.fillRect(p.x, p.y, c, 2);
-      if (fl.has(k + W0)) { ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.fillRect(p.x, p.y + c, c, c * 0.12); }
-    }
-    // croci di arrivo
-    for (const g of goals) {
-      const p = cxy(g);
-      ctx.save(); ctx.translate(p.x + c / 2, p.y + c / 2);
-      ctx.strokeStyle = 'rgba(242,181,68,.85)'; ctx.lineWidth = c * 0.08; ctx.lineCap = 'round';
-      ctx.beginPath(); ctx.moveTo(-c * 0.2, -c * 0.2); ctx.lineTo(c * 0.2, c * 0.2); ctx.moveTo(c * 0.2, -c * 0.2); ctx.lineTo(-c * 0.2, c * 0.2); ctx.stroke();
+      if (!near) return;
+      var p = pos(k);
+      ctx.fillStyle = light ? '#7a4a38' : '#5a3a2a';
+      ctx.fillRect(p.x, p.y, c + 0.5, c + 0.5);
+      var bh = c / 3;
+      for (var r = 0; r < 3; r++) for (var b = -1; b < 2; b++) {
+        var bx = p.x + b * c / 2 + (r % 2 ? c / 4 : 0), by = p.y + r * bh;
+        var tone = ((x * 7 + y * 13 + r * 3 + b * 5) % 4) * 0.05;
+        ctx.fillStyle = 'rgba(' + (154 + tone * 300 | 0) + ',' + (79 + tone * 160 | 0) + ',53,1)';
+        var rx = Math.max(p.x, bx + 1), rw = Math.min(p.x + c - 1, bx + c / 2 - 1) - rx;
+        if (rw > 0) ctx.fillRect(rx, by + 1, rw, bh - 2);
+      }
+      ctx.fillStyle = 'rgba(255,220,190,.14)';
+      ctx.fillRect(p.x, p.y, c, Math.max(2, c * 0.04));
+      if (floorSet.has(k + W0)) { ctx.fillStyle = 'rgba(0,0,0,.30)'; ctx.fillRect(p.x, p.y + c, c, c * 0.12); }
+    });
+    var t = anim ? Math.min(1, anim.t) : 1;
+    var ease = t * t * (3 - 2 * t);
+    var items = [];
+    boxes.forEach(function (b) {
+      var p = pos(b);
+      if (anim && anim.boxTo === b) { var a = pos(anim.boxFrom); p = { x: a.x + (p.x - a.x) * ease, y: a.y + (p.y - a.y) * ease }; }
+      items.push({ y: p.y, f: function () { drawCrate(p.x, p.y, c, goals.has(b) && t >= 1, MODES[mode].warn && deadSet.has(b)); } });
+    });
+    var pp = pos(player);
+    if (anim) { var a2 = pos(anim.from); pp = { x: a2.x + (pp.x - a2.x) * ease, y: a2.y + (pp.y - a2.y) * ease }; }
+    items.push({ y: pp.y + 0.1, f: function () { drawWorker(pp.x, pp.y, c); } });
+    items.sort(function (a, b) { return a.y - b.y; }).forEach(function (i) { i.f(); });
+    // hint arrow over the crate to push
+    if (hintMark) {
+      var hp = pos(hintMark.crate), hx = hp.x + c / 2, hy = hp.y + c / 2;
+      var dx2 = hintMark.push[0], dy2 = hintMark.push[1];
+      ctx.save();
+      ctx.strokeStyle = '#2ea8a0'; ctx.fillStyle = '#2ea8a0'; ctx.lineWidth = c * 0.09; ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(hx - dx2 * c * 0.28, hy - dy2 * c * 0.28);
+      ctx.lineTo(hx + dx2 * c * 0.30, hy + dy2 * c * 0.30);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(hx + dx2 * c * 0.46, hy + dy2 * c * 0.46);
+      ctx.lineTo(hx + dx2 * c * 0.22 - dy2 * c * 0.16, hy + dy2 * c * 0.22 + dx2 * c * 0.16);
+      ctx.lineTo(hx + dx2 * c * 0.22 + dy2 * c * 0.16, hy + dy2 * c * 0.22 - dx2 * c * 0.16);
+      ctx.closePath(); ctx.fill();
       ctx.restore();
-      A.glow(ctx, p.x + c / 2, p.y + c / 2, c * 0.5, '#f2b544', 0.15);
     }
-    // casse e omino
-    const t = anim ? clamp(anim.t, 0, 1) : 1;
-    const items = [];
-    for (const b of boxes) {
-      let p = cxy(b);
-      if (anim && anim.box && anim.box[1] === b) { const a = cxy(anim.box[0]); p = { x: lerp(a.x, p.x, t), y: lerp(a.y, p.y, t) }; }
-      items.push({ y: p.y, f: () => crate(ctx, p.x, p.y, c, goals.has(b) && t >= 1) });
+    // particles
+    particles.forEach(function (pt) {
+      ctx.globalAlpha = Math.max(0, 1 - pt.t / pt.life);
+      ctx.fillStyle = pt.col;
+      ctx.beginPath(); ctx.arc(pt.x * (W / canvas.getBoundingClientRect().width), pt.y * (H / canvas.getBoundingClientRect().height), c * 0.07, 0, Math.PI * 2); ctx.fill();
+    });
+    ctx.globalAlpha = 1;
+  }
+  function drawCrate(x, y, s, onGoal, dead) {
+    var m = s * 0.07;
+    ctx.fillStyle = 'rgba(0,0,0,.32)';
+    ctx.beginPath(); ctx.ellipse(x + s / 2, y + s * 0.93, s * 0.42, s * 0.11, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = onGoal ? '#c98d3c' : '#b8813f';
+    roundRect(x + m, y + m, s - 2 * m, s - 2 * m, s * 0.09); ctx.fill();
+    ctx.strokeStyle = 'rgba(122,74,30,.55)'; ctx.lineWidth = Math.max(1.5, s * 0.035);
+    [0.36, 0.64].forEach(function (f) {
+      ctx.beginPath(); ctx.moveTo(x + m, y + s * f); ctx.lineTo(x + s - m, y + s * f); ctx.stroke();
+    });
+    ctx.strokeStyle = '#5a3412'; ctx.lineWidth = Math.max(2, s * 0.07);
+    roundRect(x + m * 1.4, y + m * 1.4, s - 2.8 * m, s - 2.8 * m, s * 0.07); ctx.stroke();
+    ctx.lineWidth = Math.max(2, s * 0.06); ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x + s * 0.2, y + s * 0.2); ctx.lineTo(x + s * 0.8, y + s * 0.8);
+    ctx.moveTo(x + s * 0.8, y + s * 0.2); ctx.lineTo(x + s * 0.2, y + s * 0.8);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(255,240,210,.20)';
+    ctx.fillRect(x + m * 2, y + m * 2, s - m * 4, s * 0.06);
+    ctx.fillStyle = '#3a2410';
+    [[0.17, 0.17], [0.83, 0.17], [0.17, 0.83], [0.83, 0.83]].forEach(function (pt) {
+      ctx.beginPath(); ctx.arc(x + s * pt[0], y + s * pt[1], s * 0.028, 0, Math.PI * 2); ctx.fill();
+    });
+    if (onGoal) {
+      ctx.fillStyle = 'rgba(46,168,160,.26)';
+      roundRect(x + m, y + m, s - 2 * m, s - 2 * m, s * 0.09); ctx.fill();
+      badge(x + s * 0.82, y + s * 0.18, s * 0.17, '#2ea8a0', '✓');
     }
-    let pp = cxy(player);
-    if (anim) { const a = cxy(anim.from); pp = { x: lerp(a.x, pp.x, t), y: lerp(a.y, pp.y, t) }; }
-    items.push({ y: pp.y + 0.1, f: () => worker(ctx, pp.x, pp.y, c) });
-    items.sort((a, b) => a.y - b.y).forEach(i => i.f());
-    PP.drawFx();
-    // intestazione
-    PP.text(`Level ${idx + 1} of ${LEVELS.length}`, 14, 24, 17, '#fff', 'left', 850);
-    PP.text(`${moves} moves · ${pushes} pushes · par ${LEVELS[idx].par} · ${[...boxes].filter(b => goals.has(b)).length}/${goals.size} on target`, 14, 44, 11.5, 'rgba(255,255,255,.72)', 'left', 650);
-    const by = H - 58;
-    btns.prev = A.button(ctx, W / 2 - 176, by, 64, 42, '◀', { disabled: idx === 0, size: 16 });
-    btns.undo = A.button(ctx, W / 2 - 104, by, 100, 42, 'Undo', { disabled: !history.length || done });
-    btns.reset = A.button(ctx, W / 2 + 4, by, 100, 42, 'Restart', { disabled: !moves || done });
-    btns.next = A.button(ctx, W / 2 + 112, by, 64, 42, '▶', { disabled: idx >= store.get('max', 0) || idx >= LEVELS.length - 1, size: 16 });
-    A.grain(ctx, W, H, 0.04);
+    if (dead) badge(x + s * 0.82, y + s * 0.18, s * 0.17, '#d0302a', '✕');
+  }
+  function badge(cx, cy, r, col, ch) {
+    ctx.fillStyle = col;
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = r * 0.22; ctx.stroke();
+    ctx.fillStyle = '#fff';
+    ctx.font = '900 ' + (r * 1.25) + 'px system-ui, sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(ch, cx, cy + r * 0.06);
+  }
+  function drawWorker(x, y, s) {
+    var cx = x + s / 2, cy = y + s / 2, r = s * 0.31;
+    var bob = anim && !reduced ? Math.sin(Math.min(1, anim.t) * Math.PI) * s * 0.045 : 0;
+    ctx.fillStyle = 'rgba(0,0,0,.32)';
+    ctx.beginPath(); ctx.ellipse(cx, cy + r * 1.05, r * 0.95, r * 0.32, 0, 0, Math.PI * 2); ctx.fill();
+    // overalls body
+    ctx.fillStyle = '#2f6db5';
+    ctx.beginPath(); ctx.arc(cx, cy + r * 0.3 - bob, r, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,.16)';
+    ctx.beginPath(); ctx.arc(cx - r * 0.35, cy - bob, r * 0.42, 0, Math.PI * 2); ctx.fill();
+    // coral scarf
+    ctx.fillStyle = '#ef5b3a';
+    ctx.beginPath(); ctx.ellipse(cx, cy - r * 0.18 - bob, r * 0.72, r * 0.3, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(cx + r * 0.4, cy - r * 0.1 - bob);
+    ctx.lineTo(cx + r * 0.95, cy + r * 0.55 - bob);
+    ctx.lineTo(cx + r * 0.45, cy + r * 0.62 - bob);
+    ctx.closePath(); ctx.fill();
+    // head + amber hard hat
+    var hx = cx + facing[0] * r * 0.22, hy = cy - r * 0.48 + facing[1] * r * 0.16 - bob;
+    ctx.fillStyle = '#f1c9a5';
+    ctx.beginPath(); ctx.arc(hx, hy, r * 0.62, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#f2b544';
+    ctx.beginPath(); ctx.arc(hx - facing[0] * r * 0.06, hy - r * 0.22, r * 0.6, Math.PI, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#d99a1f';
+    ctx.beginPath();
+    ctx.ellipse(hx + facing[0] * r * 0.3, hy - r * 0.2 + facing[1] * r * 0.18, r * 0.48, r * 0.17, Math.atan2(facing[1], facing[0]), 0, Math.PI * 2);
+    ctx.fill();
+    if (facing[1] >= 0) {
+      ctx.fillStyle = '#2a2018';
+      ctx.beginPath();
+      ctx.arc(hx - r * 0.2 + facing[0] * r * 0.14, hy + r * 0.14, r * 0.075, 0, Math.PI * 2);
+      ctx.arc(hx + r * 0.2 + facing[0] * r * 0.14, hy + r * 0.14, r * 0.075, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
   }
 
-  // ── INPUT ───────────────────────────────────────
-  const KEYS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1], KeyA: [-1, 0], KeyD: [1, 0], KeyW: [0, -1], KeyS: [0, 1] };
-  let held = null, repT = 0;
-  function keyDown(code) {
-    if (idx === undefined) return;
-    if (code === 'KeyZ' || code === 'Backspace') return undo();
-    if (code === 'KeyR') return load(idx);
-    const d = KEYS[code]; if (d) { path = []; queued = d; held = d; repT = 0.22; }
+  // ---- HUD / screens ----
+  function setMessage(t) { $('message').textContent = t; }
+  function updateHud() {
+    if (!W0) return;
+    $('hud-level').textContent = 'Level ' + (idx + 1) + ' of ' + LEVELS.length + ' · ' + MODES[mode].label;
+    $('hud-pushes').textContent = pushes + ' pushes · par ' + LEVELS[idx].par + ' · ' + moves + ' moves';
+    $('hud-target').textContent = onTarget() + '/' + goals.size + ' on target';
+    $('btn-prev').disabled = idx === 0;
+    $('btn-next').disabled = idx >= Math.min(LEVELS.length - 1, store.get('max', 0));
+    $('btn-undo').disabled = !history.length || done;
+    $('btn-undo').textContent = undosLeft === Infinity ? 'Undo' : 'Undo (' + undosLeft + ')';
+    $('btn-hint').disabled = done || hintsLeft <= 0;
+    $('btn-hint').textContent = hintsLeft === Infinity ? 'Hint' : 'Hint (' + hintsLeft + ')';
+    $('btn-restart').disabled = done || moves === 0;
   }
-  function keyUp(code) { if (KEYS[code] && held === KEYS[code]) held = null; }
-  let queued = null, sw = null;
-  function pointerDown(p) {
-    if (idx === undefined) return;
-    if (A.hit(p, btns.undo)) return undo();
-    if (A.hit(p, btns.reset)) return load(idx);
-    if (A.hit(p, btns.prev)) return load(idx - 1);
-    if (A.hit(p, btns.next)) return load(idx + 1);
-    sw = { x: p.x, y: p.y };
+  function refreshStart() {
+    var cleared = Object.keys(store.get('best', {})).length;
+    var cur = Math.min(LEVELS.length - 1, store.get('cur', 0));
+    var bs = store.get('bestScore', {});
+    var bits = ['Level ' + (cur + 1) + ' of ' + LEVELS.length, cleared + ' cleared'];
+    ['gentle', 'classic', 'expert'].forEach(function (m) {
+      if (bs[m]) bits.push(MODES[m].label + ' best ' + bs[m].toLocaleString('en'));
+    });
+    $('record').textContent = bits.join(' · ');
+    var sel = $('level-select'), max = Math.min(LEVELS.length - 1, store.get('max', 0));
+    sel.innerHTML = '';
+    for (var i = 0; i <= max; i++) {
+      var o = document.createElement('option');
+      o.value = i; o.textContent = 'Level ' + (i + 1) + (store.get('best', {})[i] !== undefined ? ' ✓' : '');
+      sel.appendChild(o);
+    }
+    sel.value = cur;
   }
-  function pointerUp(p) {
-    if (!sw || done) return;
-    const dx = p.x - sw.x, dy = p.y - sw.y; sw = null;
-    if (Math.hypot(dx, dy) > 24) { queued = Math.abs(dx) > Math.abs(dy) ? [Math.sign(dx), 0] : [0, Math.sign(dy)]; path = []; return; }
-    // tocco: cammina fin lì, o spingi la cassa accanto
-    const x = Math.floor((p.x - geo.x0) / geo.c), y = Math.floor((p.y - geo.y0) / geo.c);
-    if (x < 0 || y < 0 || x >= W0 || y >= H0) return;
-    const k = y * W0 + x, px = player % W0, py = (player / W0) | 0;
-    if (boxes.has(k) && Math.abs(x - px) + Math.abs(y - py) === 1) { queued = [x - px, y - py]; return; }
-    if (!walls.has(k) && !boxes.has(k)) walkTo(k);
+  function startGame(m) {
+    mode = m; store.set('mode', m);
+    store.set('played', store.get('played', 0) + 1);
+    playing = true; paused = false;
+    $('start').classList.add('hidden');
+    $('hud').classList.remove('hidden');
+    $('stage').classList.remove('hidden');
+    hideOverlay();
+    load(parseInt($('level-select').value, 10) || 0);
+    resize();
   }
-  function update(dt) {
-    if (idx === undefined) return;
-    if (!done) time += dt;
-    if (anim) { anim.t += dt * 11; if (anim.t >= 1) { anim = null; if (solved() && !done) return win(); } return; }
-    if (queued) { const q = queued; queued = null; step(...q); return; }
-    if (path.length) { step(...path.shift()); return; }
-    if (held) { repT -= dt; if (repT <= 0) { repT = 0.09; step(...held); } }
+  function toMenu() {
+    playing = false; paused = false; held = null;
+    hideOverlay();
+    $('hud').classList.add('hidden');
+    $('stage').classList.add('hidden');
+    $('start').classList.remove('hidden');
+    refreshStart();
+  }
+  var ovPrimaryFn = null, ovSecondaryFn = null, ovTertiaryFn = null;
+  function showOverlay(title, text, primary, primaryFn, secondary, secondaryFn, tertiary, tertiaryFn) {
+    $('ov-title').textContent = MODES[mode].label + ' · Level ' + (idx + 1);
+    $('ov-name').textContent = title;
+    $('ov-text').textContent = text;
+    $('ov-primary').textContent = primary; ovPrimaryFn = primaryFn;
+    $('ov-secondary').textContent = secondary; ovSecondaryFn = secondaryFn;
+    if (tertiary) { $('ov-tertiary').textContent = tertiary; $('ov-tertiary').classList.remove('hidden'); ovTertiaryFn = tertiaryFn; }
+    else $('ov-tertiary').classList.add('hidden');
+    $('overlay').classList.remove('hidden');
+    $('ov-primary').focus();
+  }
+  function hideOverlay() { $('overlay').classList.add('hidden'); }
+  function pauseGame() {
+    if (!playing || done || paused) return;
+    paused = true; held = null;
+    showOverlay('Paused',
+      'Level ' + (idx + 1) + ' · ' + pushes + ' pushes (par ' + LEVELS[idx].par + ') · ' + onTarget() + '/' + goals.size + ' crates on target.',
+      'Resume', function () { paused = false; hideOverlay(); },
+      'Main menu', toMenu,
+      'Restart level', function () { paused = false; hideOverlay(); load(idx); });
   }
 
-  function demo(n) {
-    load([0, 3, 17, 1][n]);
-    const sol = LEVELS[idx].hint || '';
-    const steps = [0, 6, 14, 2][n];
-    for (const ch of sol.slice(0, steps)) { const d = { l: [-1, 0], r: [1, 0], u: [0, -1], d: [0, 1] }[ch.toLowerCase()]; if (d) { step(...d); anim = null; } }
-  }
-
-  function icon(c, S) {
-    A.fillTex(c, 'stone', { color: '#8d8578', seed: 2 }, 0, 0, S, S);
-    A.vignette(c, S, S, 0.5);
-    const s = S * 0.36;
-    crate(c, S * 0.12, S * 0.32, s, false);
-    crate(c, S * 0.52, S * 0.32, s, true);
-    facing = [1, 0];
-    worker(c, S * 0.02, S * 0.62, s * 0.9);
-  }
-
-  PP.run({
-    id: GAME_ID,
-    title: 'Box Pusher',
-    intro: 'Push every crate onto a marked spot in the warehouse.\nYou can push but never pull — a crate in a corner is stuck for good.',
-    stats: () => [{ label: 'Level', value: `${store.get('cur', 0) + 1}/${LEVELS.length}`, hi: true }, { label: 'Cleared', value: Object.keys(store.get('best', {})).length }],
-    pauseText: () => `Level ${idx + 1} · ${pushes} pushes`,
-    start, update, draw, keyDown, keyUp, pointerDown, pointerUp, demo, icon,
+  // ---- input ----
+  var KEYS = {
+    ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
+    KeyA: [-1, 0], KeyD: [1, 0], KeyW: [0, -1], KeyS: [0, 1]
+  };
+  document.addEventListener('keydown', function (e) {
+    if (!playing) return;
+    if (e.code === 'Escape' || e.code === 'KeyP') {
+      if (paused) { paused = false; hideOverlay(); } else pauseGame();
+      return;
+    }
+    if (paused || done) return;
+    if (KEYS[e.code]) {
+      e.preventDefault();
+      if (!e.repeat) { path = []; queued = KEYS[e.code]; held = KEYS[e.code]; repT = 0.24; }
+    } else if (e.code === 'KeyZ' || e.code === 'Backspace') { e.preventDefault(); undo(); }
+    else if (e.code === 'KeyR') load(idx);
+    else if (e.code === 'KeyH') useHint();
   });
+  document.addEventListener('keyup', function (e) {
+    if (KEYS[e.code] && held === KEYS[e.code]) held = null;
+  });
+  var swipe = null;
+  canvas.addEventListener('pointerdown', function (e) {
+    swipe = { x: e.clientX, y: e.clientY };
+    canvas.setPointerCapture && e.pointerId !== undefined && canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointerup', function (e) {
+    if (!swipe || done || paused || !playing) { swipe = null; return; }
+    var dx = e.clientX - swipe.x, dy = e.clientY - swipe.y; swipe = null;
+    if (Math.hypot(dx, dy) > 24) {
+      queued = Math.abs(dx) > Math.abs(dy) ? [Math.sign(dx), 0] : [0, Math.sign(dy)];
+      path = []; return;
+    }
+    var r = canvas.getBoundingClientRect();
+    var pad = r.width * 0.035;
+    var c = Math.min((r.width - pad * 2) / W0, (r.height - pad * 2) / H0);
+    var x0 = (r.width - c * W0) / 2, y0 = (r.height - c * H0) / 2;
+    var x = Math.floor((e.clientX - r.left - x0) / c), y = Math.floor((e.clientY - r.top - y0) / c);
+    if (x < 0 || y < 0 || x >= W0 || y >= H0) return;
+    var k = y * W0 + x, px = player % W0, py = (player / W0) | 0;
+    if (boxes.has(k) && Math.abs(x - px) + Math.abs(y - py) === 1) { queued = [x - px, y - py]; path = []; return; }
+    if (!walls.has(k) && !boxes.has(k)) walkTo(k);
+  });
+  document.querySelectorAll('#dpad button').forEach(function (b) {
+    var d = b.getAttribute('data-dir').split(',').map(Number);
+    b.addEventListener('pointerdown', function (e) {
+      e.preventDefault(); path = []; queued = d; held = d; repT = 0.24;
+    });
+    ['pointerup', 'pointerleave', 'pointercancel'].forEach(function (ev) {
+      b.addEventListener(ev, function () { if (held === d) held = null; });
+    });
+  });
+  $('btn-gentle').addEventListener('click', function () { startGame('gentle'); });
+  $('btn-classic').addEventListener('click', function () { startGame('classic'); });
+  $('btn-expert').addEventListener('click', function () { startGame('expert'); });
+  $('btn-undo').addEventListener('click', undo);
+  $('btn-hint').addEventListener('click', useHint);
+  $('btn-restart').addEventListener('click', function () { if (!done) load(idx); });
+  $('btn-prev').addEventListener('click', function () { if (idx > 0) load(idx - 1); });
+  $('btn-next').addEventListener('click', function () { if (idx < LEVELS.length - 1) load(idx + 1); });
+  $('btn-pause').addEventListener('click', pauseGame);
+  $('ov-primary').addEventListener('click', function () { if (ovPrimaryFn) ovPrimaryFn(); });
+  $('ov-secondary').addEventListener('click', function () { if (ovSecondaryFn) ovSecondaryFn(); });
+  $('ov-tertiary').addEventListener('click', function () { if (ovTertiaryFn) ovTertiaryFn(); });
+  function refreshSound() {
+    $('btn-sound').setAttribute('aria-pressed', String(!muted));
+    $('btn-sound').setAttribute('aria-label', muted ? 'Sound off' : 'Sound on');
+  }
+  $('btn-sound').addEventListener('click', function () {
+    muted = !muted; store.set('muted', muted); refreshSound();
+    if (!muted) sfx.hint();
+  });
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden && playing && !done && !paused) pauseGame();
+  });
+  window.addEventListener('resize', resize);
+  window.addEventListener('pewplay-theme', draw);
+
+  // ---- main loop ----
+  var last = 0;
+  function frame(ts) {
+    requestAnimationFrame(frame);
+    var dt = Math.min(0.05, last ? (ts - last) / 1000 : 0.016);
+    last = ts;
+    if (playing && !paused) {
+      if (anim) {
+        anim.t += dt * (reduced ? 40 : 11);
+        if (anim.t >= 1) { anim = null; if (solved() && !done) win(); }
+      } else if (!done) {
+        if (queued) { var q = queued; queued = null; step(q[0], q[1]); }
+        else if (path.length) { var s = path.shift(); step(s[0], s[1]); }
+        else if (held) { repT -= dt; if (repT <= 0) { repT = 0.1; step(held[0], held[1]); } }
+      }
+      particles = particles.filter(function (pt) {
+        pt.t += dt; pt.x += pt.vx * dt; pt.y += pt.vy * dt; pt.vy += 620 * dt;
+        return pt.t < pt.life;
+      });
+      draw();
+    }
+  }
+  refreshSound();
+  refreshStart();
+  load(Math.min(LEVELS.length - 1, store.get('cur', 0)));
+  resize();
+  requestAnimationFrame(frame);
+
+  // small hook for the headless checks (state only, no cheats in the UI)
+  window.__boxPusher = {
+    state: function () {
+      return {
+        idx: idx, mode: mode, moves: moves, pushes: pushes, done: done, paused: paused,
+        player: player, boxes: Array.from(boxes), onTarget: onTarget(),
+        hintsLeft: hintsLeft, undosLeft: undosLeft, dead: Array.from(deadSet),
+        hint: hintMark ? { walk: hintMark.walk.length, push: hintMark.push } : null
+      };
+    },
+    solveHint: solveHint,
+    load: load
+  };
 })();
