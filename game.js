@@ -6,6 +6,11 @@
 //  Endless mode generates fresh rooms the same backwards way, so
 //  every endless room is solvable by construction, forever.
 //  Graphics and sounds are drawn/played from code. No network.
+//  Zero-bar HUD (Tank Duel standard, adapted): mode panel top-left,
+//  big pushes / on-target scoreboard top-centre, red fullscreen +
+//  pause/sound top-right (also in the menu), tools panel bottom-centre.
+//  Swipe to step or tap a tile to walk there: no d-pad, no touch buttons.
+//  Panels barely rounded, never pills.
 // ================================================================
 (function () {
   'use strict';
@@ -466,37 +471,106 @@
   }
   function burst() {
     if (reduced) return;
-    var r = canvas.getBoundingClientRect();
     for (var i = 0; i < 46; i++) {
       particles.push({
-        x: r.width / 2, y: r.height / 2,
+        x: view.x0 + view.c * W0 / 2, y: view.y0 + view.c * H0 / 2,
         vx: (Math.random() - 0.5) * 420, vy: -Math.random() * 340 - 60,
         life: 0.9 + Math.random() * 0.5, t: 0,
-        col: ['#f2b544', '#ef5b3a', '#2ea8a0', '#a78bfa'][i % 4]
+        col: ['#f2b544', '#ef5b3a', '#2ea8a0', '#f7ead2'][i % 4]
       });
     }
   }
 
   // ---- drawing (all from code) ----
   function theme() { return document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark'; }
+  var view = { c: 40, x0: 0, y0: 0, vw: 0, vh: 0 };
   function resize() {
-    var r = canvas.getBoundingClientRect(), dpr = Math.min(2, window.devicePixelRatio || 1);
-    canvas.width = Math.max(260, Math.round(r.width * dpr));
-    canvas.height = Math.max(260, Math.round(r.height * dpr));
+    var dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = Math.round(window.innerWidth * dpr);
+    canvas.height = Math.round(window.innerHeight * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  // room fitted between scoreboard (top) and tools (bottom), both measured
+  function layout() {
+    var vw = window.innerWidth, vh = window.innerHeight;
+    var sb = $('scoreboard'), tools = $('tools');
+    var top = sb.classList.contains('hidden') ? 96 : sb.getBoundingClientRect().bottom + 14;
+    var bottom = tools.getBoundingClientRect().top - 16;
+    if (bottom - top < 160) { top = 96; bottom = vh - 96; }
+    var side = Math.max(18, Math.min(64, vw * 0.04));
+    var c = Math.min((vw - side * 2) / W0, (bottom - top) / H0);
+    view = { c: c, x0: (vw - c * W0) / 2, y0: top + (bottom - top - c * H0) / 2, vw: vw, vh: vh };
+    return view;
   }
   function draw() {
-    var W = canvas.width, H = canvas.height, light = theme() === 'light';
-    ctx.fillStyle = light ? '#e9e2d4' : '#17131f';
-    ctx.fillRect(0, 0, W, H);
+    var light = theme() === 'light';
     if (!W0) return;
-    var pad = W * 0.035;
-    var c = Math.min((W - pad * 2) / W0, (H - pad * 2) / H0);
-    var x0 = (W - c * W0) / 2, y0 = (H - c * H0) / 2;
+    var L = layout(), W = L.vw, H = L.vh, c = L.c, x0 = L.x0, y0 = L.y0;
+    // warehouse floor fills the whole screen: warm concrete, expansion
+    // joints, a painted safety line around the room, lamp glow pools
+    var fg = ctx.createLinearGradient(0, 0, 0, H);
+    fg.addColorStop(0, light ? '#e3d7bf' : '#33241a');
+    fg.addColorStop(1, light ? '#c9b48d' : '#241a12');
+    ctx.fillStyle = fg;
+    ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = light ? 'rgba(90,74,52,.20)' : 'rgba(0,0,0,.4)';
+    ctx.lineWidth = 2;
+    var joint = Math.max(90, c * 1.6);
+    ctx.beginPath();
+    for (var jx = (W / 2) % joint; jx < W; jx += joint) { ctx.moveTo(jx, 0); ctx.lineTo(jx, H); }
+    for (var jy = (H / 2) % joint; jy < H; jy += joint) { ctx.moveTo(0, jy); ctx.lineTo(W, jy); }
+    ctx.stroke();
+    [0.14, 0.86].forEach(function (fx) {
+      var gx = W * fx, gy = H * 0.3, gr = Math.max(W, H) * 0.42;
+      var glow = ctx.createRadialGradient(gx, gy, 0, gx, gy, gr);
+      glow.addColorStop(0, light ? 'rgba(255,233,176,.35)' : 'rgba(255,217,138,.16)');
+      glow.addColorStop(1, 'rgba(255,233,176,0)');
+      ctx.fillStyle = glow;
+      ctx.fillRect(0, 0, W, H);
+    });
+    // pallet stacks of spare crates wherever the floor has room
+    var stack = function (sx, sy, s) {
+      ctx.fillStyle = 'rgba(40,24,10,.3)';
+      ctx.beginPath(); ctx.ellipse(sx + s / 2, sy + s * 1.98, s * 0.62, s * 0.14, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#8a5a24';
+      for (var sl = 0; sl < 3; sl++) ctx.fillRect(sx - s * 0.06, sy + s * 1.86 + sl * s * 0.07, s * 1.12, s * 0.045);
+      drawCrate(sx, sy + s * 0.92, s, false, false);
+      drawCrate(sx + s * 0.08, sy, s * 0.9, false, false);
+    };
+    if (x0 > c * 2.2) {
+      stack(c * 0.4, y0 + c * 0.3, c * 0.95);
+      stack(W - c * 1.35, y0 + c * 0.3, c * 0.95);
+    }
+    var slackBelow = H - (y0 + c * H0);
+    if (slackBelow > c * 3.4) {
+      var sy2 = y0 + c * H0 + c * 0.9;
+      stack(Math.max(14, x0 - c * 0.2), sy2, c * 0.95);
+      stack(Math.min(W - c * 1.1, x0 + c * W0 - c * 0.75), sy2, c * 0.95);
+      // painted floor chevrons between the stacks
+      ctx.strokeStyle = light ? 'rgba(181,80,47,.5)' : 'rgba(239,91,58,.55)';
+      ctx.lineWidth = Math.max(4, c * 0.12); ctx.lineCap = 'round';
+      for (var ch = 0; ch < 3; ch++) {
+        var cy2 = sy2 + c * (0.35 + ch * 0.55);
+        ctx.beginPath();
+        ctx.moveTo(W / 2 - c * 0.55, cy2);
+        ctx.lineTo(W / 2, cy2 + c * 0.38);
+        ctx.lineTo(W / 2 + c * 0.55, cy2);
+        ctx.stroke();
+      }
+    }
+    // soft shadow + painted safety line around the room
+    ctx.fillStyle = 'rgba(40,24,10,.28)';
+    ctx.fillRect(x0 - c * 0.12, y0 - c * 0.04, c * W0 + c * 0.24, c * H0 + c * 0.3);
+    ctx.strokeStyle = light ? 'rgba(217,154,31,.75)' : 'rgba(242,181,68,.6)';
+    ctx.lineWidth = Math.max(3, c * 0.07);
+    ctx.setLineDash([c * 0.42, c * 0.26]);
+    ctx.strokeRect(x0 - c * 0.34, y0 - c * 0.34, c * W0 + c * 0.68, c * H0 + c * 0.68);
+    ctx.setLineDash([]);
     var pos = function (k) { return { x: x0 + (k % W0) * c, y: y0 + ((k / W0) | 0) * c }; };
     // floor
     floorSet.forEach(function (k) {
       var p = pos(k), alt = ((k % W0) + ((k / W0) | 0)) % 2;
-      ctx.fillStyle = light ? (alt ? '#cfc4ae' : '#d9cfba') : (alt ? '#4a4238' : '#544b3f');
+      ctx.fillStyle = light ? (alt ? '#cfc4ae' : '#d9cfba') : (alt ? '#4a3a2c' : '#54422f');
       ctx.fillRect(p.x, p.y, c + 0.5, c + 0.5);
       ctx.strokeStyle = light ? 'rgba(90,74,52,.28)' : 'rgba(0,0,0,.35)';
       ctx.lineWidth = Math.max(1, c * 0.02);
@@ -577,7 +651,7 @@
     particles.forEach(function (pt) {
       ctx.globalAlpha = Math.max(0, 1 - pt.t / pt.life);
       ctx.fillStyle = pt.col;
-      ctx.beginPath(); ctx.arc(pt.x * (W / canvas.getBoundingClientRect().width), pt.y * (H / canvas.getBoundingClientRect().height), c * 0.07, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(pt.x, pt.y, c * 0.07, 0, Math.PI * 2); ctx.fill();
     });
     ctx.globalAlpha = 1;
   }
@@ -668,8 +742,19 @@
 
   // ---- HUD / screens ----
   function setMessage(t) { $('message').textContent = t; }
+  function setHudVisible(v) {
+    $('hud-mode').classList.toggle('hidden', !v);
+    $('scoreboard').classList.toggle('hidden', !v);
+    $('btn-pause').classList.toggle('hidden', !v);
+  }
   function updateHud() {
     if (!W0) return;
+    $('hud-mode-name').textContent = endless ? 'Endless ∞' : MODES[mode].label;
+    $('hud-mode-sub').textContent = endless
+      ? 'Room ' + roomNo + ' · swipe, or tap a tile'
+      : 'Level ' + (idx + 1) + ' of ' + LEVELS.length + ' · swipe, or tap a tile';
+    $('sb-pushes').textContent = pushes;
+    $('sb-target').textContent = onTarget() + '/' + goals.size;
     $('hud-level').textContent = endless
       ? '∞ Room ' + roomNo + ' · Score ' + endlessScore.toLocaleString('en')
       : 'Level ' + (idx + 1) + ' of ' + LEVELS.length + ' · ' + MODES[mode].label;
@@ -713,7 +798,7 @@
     store.set('played', store.get('played', 0) + 1);
     playing = true; paused = false;
     $('start').classList.add('hidden');
-    $('hud').classList.remove('hidden');
+    setHudVisible(true);
     $('stage').classList.remove('hidden');
     hideOverlay();
     load(parseInt($('level-select').value, 10) || 0);
@@ -726,7 +811,7 @@
     runSeed = (Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0;
     playing = true; paused = false;
     $('start').classList.add('hidden');
-    $('hud').classList.remove('hidden');
+    setHudVisible(true);
     $('stage').classList.remove('hidden');
     hideOverlay();
     nextEndlessRoom();
@@ -736,7 +821,7 @@
   function toMenu() {
     playing = false; paused = false; held = null;
     hideOverlay();
-    $('hud').classList.add('hidden');
+    setHudVisible(false);
     $('stage').classList.add('hidden');
     $('start').classList.remove('hidden');
     refreshStart();
@@ -773,6 +858,7 @@
     KeyA: [-1, 0], KeyD: [1, 0], KeyW: [0, -1], KeyS: [0, 1]
   };
   document.addEventListener('keydown', function (e) {
+    if (e.code === 'Escape' && fsElement()) return; // Esc exits fullscreen, no pause
     if (!playing) return;
     if (e.code === 'Escape' || e.code === 'KeyP') {
       if (paused) { paused = false; hideOverlay(); } else pauseGame();
@@ -801,24 +887,12 @@
       queued = Math.abs(dx) > Math.abs(dy) ? [Math.sign(dx), 0] : [0, Math.sign(dy)];
       path = []; return;
     }
-    var r = canvas.getBoundingClientRect();
-    var pad = r.width * 0.035;
-    var c = Math.min((r.width - pad * 2) / W0, (r.height - pad * 2) / H0);
-    var x0 = (r.width - c * W0) / 2, y0 = (r.height - c * H0) / 2;
-    var x = Math.floor((e.clientX - r.left - x0) / c), y = Math.floor((e.clientY - r.top - y0) / c);
+    var L = layout();
+    var x = Math.floor((e.clientX - L.x0) / L.c), y = Math.floor((e.clientY - L.y0) / L.c);
     if (x < 0 || y < 0 || x >= W0 || y >= H0) return;
     var k = y * W0 + x, px = player % W0, py = (player / W0) | 0;
     if (boxes.has(k) && Math.abs(x - px) + Math.abs(y - py) === 1) { queued = [x - px, y - py]; path = []; return; }
     if (!walls.has(k) && !boxes.has(k)) walkTo(k);
-  });
-  document.querySelectorAll('#dpad button').forEach(function (b) {
-    var d = b.getAttribute('data-dir').split(',').map(Number);
-    b.addEventListener('pointerdown', function (e) {
-      e.preventDefault(); path = []; queued = d; held = d; repT = 0.24;
-    });
-    ['pointerup', 'pointerleave', 'pointercancel'].forEach(function (ev) {
-      b.addEventListener(ev, function () { if (held === d) held = null; });
-    });
   });
   $('btn-gentle').addEventListener('click', function () { startGame('gentle'); });
   $('btn-classic').addEventListener('click', function () { startGame('classic'); });
@@ -830,6 +904,32 @@
   $('btn-prev').addEventListener('click', function () { if (idx > 0) load(idx - 1); });
   $('btn-next').addEventListener('click', function () { if (idx < LEVELS.length - 1) load(idx + 1); });
   $('btn-pause').addEventListener('click', pauseGame);
+  var btnFs = $('btn-fullscreen');
+  function fsElement() { return document.fullscreenElement || document.webkitFullscreenElement || null; }
+  function fsSupported() {
+    var el = document.documentElement;
+    return !!((document.fullscreenEnabled || document.webkitFullscreenEnabled) &&
+              (el.requestFullscreen || el.webkitRequestFullscreen));
+  }
+  function syncFs() { btnFs.setAttribute('aria-label', fsElement() ? 'Exit fullscreen' : 'Enter fullscreen'); }
+  if (!fsSupported()) btnFs.classList.add('hidden');
+  document.addEventListener('fullscreenchange', syncFs);
+  document.addEventListener('webkitfullscreenchange', syncFs);
+  btnFs.addEventListener('click', function (e) {
+    e.currentTarget.blur();
+    try {
+      var pr;
+      if (fsElement()) pr = document.exitFullscreen ? document.exitFullscreen() : document.webkitExitFullscreen();
+      else {
+        var el = document.documentElement;
+        pr = el.requestFullscreen ? el.requestFullscreen() : el.webkitRequestFullscreen();
+      }
+      if (pr && pr.catch) pr.catch(function () { btnFs.classList.add('hidden'); });
+    } catch (err) { btnFs.classList.add('hidden'); }
+  });
+  [$('btn-pause'), btnFs].forEach(function (b) {
+    b.addEventListener('pointerdown', function (e) { e.stopPropagation(); });
+  });
   $('ov-primary').addEventListener('click', function () { if (ovPrimaryFn) ovPrimaryFn(); });
   $('ov-secondary').addEventListener('click', function () { if (ovSecondaryFn) ovSecondaryFn(); });
   $('ov-tertiary').addEventListener('click', function () { if (ovTertiaryFn) ovTertiaryFn(); });
