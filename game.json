@@ -1,9 +1,10 @@
 {
   "$schema": "https://raw.githubusercontent.com/pewplay/pewplay/main/schema/game.schema.json",
   "title": "Box Pusher",
-  "description": "Push wooden crates onto their marked spots in a maze-like warehouse. Eighty solvable levels plus Endless rooms generated fresh forever, free in your browser.",
-  "about": "Box Pusher is a classic warehouse puzzle. You play a worker in a yellow hard hat in a small storeroom full of wooden crates, and every crate has to end up on one of the marked spots on the floor. It sounds simple, but there is one important rule: you can push a crate, but you can never pull it.\n\nThat single rule makes every move count. Push a crate into a corner and it is stuck there forever. Push two crates side by side against a wall and neither can move again. The puzzle is to find the order of pushes that brings every crate home without trapping any of them, often by moving crates out of the way first and bringing them back later.\n\nThe eighty levels start with small rooms and two crates and grow into tight storerooms with four crates. Every level was built backwards from a solved position and checked by a computer solver, so each can be finished, and its par is the minimum number of pushes needed.\n\nFinished all eighty? Endless mode keeps going: fresh warehouse rooms are generated on the spot, backwards from a solved room so every one can be cleared, growing larger with more crates the deeper your run goes. Clear a room and the next appears; your run score and best are saved.\n\nPushes and crates on target sit big in the scoreboard at the top centre, the mode at the top left, and undo, hint and restart in the panel at the bottom. The red button at the top right toggles fullscreen from inside the game, menu included.",
-  "howToPlay": "Move with the arrow keys or WASD, swipe to step one square, or tap a floor tile to walk there (tap a neighbouring crate to push it). Walk into a crate to push it one square, if the square beyond is free. Put every crate on a marked spot to clear the level. Gentle flags stuck crates and gives unlimited hints and undo; Classic allows 3 hints per level; Expert scores x1.5 with no hints and only 5 undos. Clear a level at par for three stars. In Endless mode, generated rooms keep coming forever with a cumulative run score; stuck crates are flagged and hints are unlimited. The red button top-right is fullscreen.",
+  "seoTitle": "Box Pusher: Free Crate Puzzle Game Online",
+  "description": "Box Pusher is a free online warehouse puzzle: push crates onto their marked spots across 80 solvable levels, then keep going in Endless mode.",
+  "about": "Box Pusher is a classic warehouse puzzle. You play a worker in a yellow hard hat in a small storeroom full of wooden crates, and every crate has to end up on one of the marked spots on the floor. It sounds simple, but there is one important rule: you can push a crate, but you can never pull it.\n\nThat single rule makes every move count. Push a crate into a corner and it is stuck there forever. Push two crates side by side against a wall and neither can move again. The puzzle is to find the order of pushes that brings every crate home without trapping any of them, often by moving crates out of the way first and bringing them back later.\n\nThe eighty levels start with small rooms and two crates and grow into tight storerooms with four crates. Every level was built backwards from a solved position and checked by a computer solver, so each can be finished, and its par is the minimum number of pushes needed.\n\nFinished all eighty? Endless mode keeps going: fresh warehouse rooms are generated on the spot, backwards from a solved room so every one can be cleared, growing larger with more crates the deeper your run goes. Clear a room and the next appears; your run score and best are saved.\n\nPushes and crates on target sit big in the scoreboard at the top centre, the mode at the top left, and undo, hint and restart in the panel at the bottom.",
+  "howToPlay": "In Box Pusher your goal is to push every crate onto a marked spot in the warehouse. Move with the arrow keys or WASD, swipe to step one square, or tap a floor tile to walk there. Walk into a crate, or tap a neighbouring one, to push it one square if the space beyond is free. Crates can never be pulled, so a crate shoved into a wrong corner is stuck.\n\nClear a level by covering every spot, and finish at par for three stars. Gentle mode flags stuck crates and gives unlimited hints and undo. Classic allows 3 hints per level. Expert multiplies your score by 1.5, with no hints and only 5 undos. There are eighty levels, plus an Endless mode where generated rooms keep coming, your run score adds up, stuck crates are flagged and hints are unlimited.",
   "controls": [
     {
       "input": "Arrow keys / WASD",
@@ -38,6 +39,14 @@
     "Hints come from a solver, so the suggested push is always part of a real solution."
   ],
   "faq": [
+    {
+      "question": "How do you solve Box Pusher levels?",
+      "answer": "Plan where each crate will end up before pushing. Avoid corners that are not targets, remember that a crate against a wall can only slide along it, and move blocking crates aside first."
+    },
+    {
+      "question": "How many levels does Box Pusher have?",
+      "answer": "There are eighty levels, starting with small rooms and two crates and growing to tight storerooms with four. After them, Endless mode generates new solvable warehouse rooms for as long as you like."
+    },
     {
       "question": "Is Box Pusher free to play?",
       "answer": "Yes. Box Pusher is free and runs in your browser, with no download or account."
